@@ -150,14 +150,14 @@ bool LtrNode::vel_cmd_with_ack(double vx, double vy, double vz,
   if (ok) 
   {
     RCLCPP_INFO(get_logger(),
-                "vel_cmd_with_ack(lin=[%.3f,%.3f,%.3f], ang=[%.3f,%.3f,%.3f]): "
+                "vel_cmd_with_ack(lin=[%.2f,%.2f,%.2f], ang=[%.2f,%.2f,%.2f]): "
                 "ack in %.2f ms",
                 vx, vy, vz, wx, wy, wz, ms);
   } 
   else 
   {
     RCLCPP_WARN(get_logger(),
-                "vel_cmd_with_ack(lin=[%.3f,%.3f,%.3f], ang=[%.3f,%.3f,%.3f]): "
+                "vel_cmd_with_ack(lin=[%.2f,%.2f,%.2f], ang=[%.2f,%.2f,%.2f]): "
                 "TIMEOUT after %.2f ms (limit %d ms)",
                 vx, vy, vz, wx, wy, wz, ms, vel_ack_timeout_ms_);
   }
