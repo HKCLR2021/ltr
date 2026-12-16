@@ -73,7 +73,7 @@ LtrNode::LtrNode(const rclcpp::NodeOptions& opts)
   power_state_topic_ = declare_parameter<std::string>("power_state_topic", "/ltr/power_state");
 
   vel_ack_timeout_ms_   = declare_parameter<int>("vel_ack_timeout_ms",   25);
-  sport_ack_timeout_ms_ = declare_parameter<int>("sport_ack_timeout_ms", 50);
+  sport_ack_timeout_ms_ = declare_parameter<int>("sport_ack_timeout_ms", 25);
 
   const auto cmdq = cmd_qos();
   const auto ackq = ack_qos();
@@ -100,6 +100,8 @@ LtrNode::LtrNode(const rclcpp::NodeOptions& opts)
   bat_state_sub_ = create_subscription<ltr::msg::PowerState>(
     power_state_topic_, 1,
     std::bind(&LtrNode::power_state_cb, this, _1));
+
+  lazy_sub_timer_ = create_wall_timer(std::chrono::seconds(1), std::bind(&LtrNode::lazy_sub_timer_cb, this));
 
   RCLCPP_INFO(get_logger(), "LTR bridge up.");
 }
@@ -255,6 +257,59 @@ void LtrNode::power_state_cb(const ltr::msg::PowerState::SharedPtr msg)
   bat_msg.present = true;
 
   bat_state_pub_->publish(bat_msg);
+}
+
+void LtrNode::sport_mode_cb(const std_msgs::msg::UInt8::SharedPtr msg)
+{
+  sport_mode_cmd(kDeviceType, msg->data);
+}
+
+void LtrNode::cmd_vel_cb(const geometry_msgs::msg::Twist::SharedPtr msg)
+{
+  vel_cmd(msg->linear.x,  msg->linear.y,  msg->linear.z,
+          msg->angular.x, msg->angular.y, msg->angular.z);
+}
+
+void LtrNode::lazy_sub_timer_cb()
+{
+  const auto vel_subs   = vel_pub_->get_subscription_count();
+  const auto sport_subs = sport_pub_->get_subscription_count();
+
+  // ---- cmd_vel_ltr : track vel_pub_ ----
+  if (vel_subs > 0 && !cmd_vel_sub_) 
+  {
+    cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+      "cmd_vel", 1,
+      std::bind(&LtrNode::cmd_vel_cb, this, _1));
+    RCLCPP_INFO(get_logger(),
+                "cmd_vel_ltr subscription CREATED (%zu downstream on %s)",
+                vel_subs, vel_topic_.c_str());
+  } 
+  else if (vel_subs == 0 && cmd_vel_sub_)
+  {
+    cmd_vel_sub_.reset();
+    RCLCPP_INFO(get_logger(),
+                "cmd_vel_ltr subscription DESTROYED (no downstream on %s)",
+                vel_topic_.c_str());
+  }
+
+  // ---- sport_mode_ltr : track sport_pub_ ----
+  if (sport_subs > 0 && !sport_mode_sub_) 
+  {
+    sport_mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
+      "sport_mode", 1,
+      std::bind(&LtrNode::sport_mode_cb, this, _1));
+    RCLCPP_INFO(get_logger(),
+                "sport_mode_ltr subscription CREATED (%zu downstream on %s)",
+                sport_subs, sport_topic_.c_str());
+  } 
+  else if (sport_subs == 0 && sport_mode_sub_) 
+  {
+    sport_mode_sub_.reset();
+    RCLCPP_INFO(get_logger(),
+                "sport_mode_ltr subscription DESTROYED (no downstream on %s)",
+                sport_topic_.c_str());
+  }
 }
 
 } // namespace ltr

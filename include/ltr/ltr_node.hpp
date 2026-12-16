@@ -1,6 +1,7 @@
 #pragma once
 
 #include <condition_variable>
+
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -8,7 +9,9 @@
 #include <string>
 #include <rclcpp/rclcpp.hpp>
 
+#include "std_msgs/msg/u_int8.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
+#include "geometry_msgs/msg/twist.hpp"
 
 #include "ltr/ltr_api.hpp"
 #include "ltr/msg/vel_cmd.hpp"
@@ -34,6 +37,10 @@ public:
   void vel_ack_cb(const ltr::msg::VelCmd::SharedPtr msg);
   void sport_mode_ack_cb(const ltr::msg::SportModeCmd::SharedPtr msg);
   void power_state_cb(const ltr::msg::PowerState::SharedPtr msg);
+  void sport_mode_cb(const std_msgs::msg::UInt8::SharedPtr msg);
+  void cmd_vel_cb(const geometry_msgs::msg::Twist::SharedPtr msg);
+
+  void lazy_sub_timer_cb();
 
   rclcpp::Publisher<ltr::msg::VelCmd>::SharedPtr vel_pub()   const noexcept { return vel_pub_; }
   rclcpp::Publisher<ltr::msg::SportModeCmd>::SharedPtr sport_pub() const noexcept { return sport_pub_; }
@@ -45,15 +52,19 @@ private:
 
   rclcpp::CallbackGroup::SharedPtr ack_cbg_;
 
+  rclcpp::TimerBase::SharedPtr lazy_sub_timer_;
+
   // --- publishers ---
   rclcpp::Publisher<ltr::msg::VelCmd>::SharedPtr        vel_pub_;
   rclcpp::Publisher<ltr::msg::SportModeCmd>::SharedPtr  sport_pub_;
   rclcpp::Publisher<sensor_msgs::msg::BatteryState>::SharedPtr bat_state_pub_;
 
   // --- subscribers ---
-  rclcpp::Subscription<ltr::msg::VelCmd>::SharedPtr       vel_ack_sub_;
-  rclcpp::Subscription<ltr::msg::SportModeCmd>::SharedPtr sport_ack_sub_;
-  rclcpp::Subscription<ltr::msg::PowerState>::SharedPtr   bat_state_sub_;
+  rclcpp::Subscription<ltr::msg::VelCmd>::SharedPtr          vel_ack_sub_;
+  rclcpp::Subscription<ltr::msg::SportModeCmd>::SharedPtr    sport_ack_sub_;
+  rclcpp::Subscription<ltr::msg::PowerState>::SharedPtr      bat_state_sub_;
+  rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr      sport_mode_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
 
   // --- command / ack synchronization -------------------------------
   // Two different mutexes on purpose: the caller may hold *_call_mutex_
@@ -73,6 +84,7 @@ private:
   int vel_ack_timeout_ms_   = 500;   // param: vel_ack_timeout_ms
   int sport_ack_timeout_ms_ = 1000;  // param: sport_ack_timeout_ms (mode switch can be slow)
 
+  static constexpr uint8_t kDeviceType = 1;
   // topic / frame names (overridable via params)
   std::string vel_topic_;
   std::string sport_topic_;
