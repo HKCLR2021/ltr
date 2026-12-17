@@ -270,6 +270,12 @@ void LtrNode::cmd_vel_cb(const geometry_msgs::msg::Twist::SharedPtr msg)
           msg->angular.x, msg->angular.y, msg->angular.z);
 }
 
+void LtrNode::cmd_vel_stamped_cb(const geometry_msgs::msg::TwistStamped::SharedPtr msg)
+{
+  vel_cmd(msg->twist.linear.x,  msg->twist.linear.y,  msg->twist.linear.z,
+          msg->twist.angular.x, msg->twist.angular.y, msg->twist.angular.z);
+}
+
 void LtrNode::lazy_sub_timer_cb()
 {
   const auto vel_subs   = vel_pub_->get_subscription_count();
@@ -279,18 +285,35 @@ void LtrNode::lazy_sub_timer_cb()
   if (vel_subs > 0 && !cmd_vel_sub_) 
   {
     cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
-      "cmd_vel", 1,
+      "cmd_vel_pure", 1,
       std::bind(&LtrNode::cmd_vel_cb, this, _1));
     RCLCPP_INFO(get_logger(),
-                "cmd_vel_ltr subscription CREATED (%zu downstream on %s)",
-                vel_subs, vel_topic_.c_str());
+                "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
+                vel_subs, vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
   } 
   else if (vel_subs == 0 && cmd_vel_sub_)
   {
-    cmd_vel_sub_.reset();
     RCLCPP_INFO(get_logger(),
-                "cmd_vel_ltr subscription DESTROYED (no downstream on %s)",
-                vel_topic_.c_str());
+                "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
+                vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
+    cmd_vel_sub_.reset();
+  }
+
+  if (vel_subs > 0 && !cmd_vel_stamped_sub_) 
+  {
+    cmd_vel_stamped_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+      "cmd_vel", 1,
+      std::bind(&LtrNode::cmd_vel_stamped_cb, this, _1));
+    RCLCPP_INFO(get_logger(),
+                "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
+                vel_subs, vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
+  } 
+  else if (vel_subs == 0 && cmd_vel_stamped_sub_)
+  {
+    RCLCPP_INFO(get_logger(),
+                "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
+                vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
+    cmd_vel_stamped_sub_.reset();
   }
 
   // ---- sport_mode_ltr : track sport_pub_ ----

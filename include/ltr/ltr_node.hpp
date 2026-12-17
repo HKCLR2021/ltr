@@ -12,6 +12,7 @@
 #include "std_msgs/msg/u_int8.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "geometry_msgs/msg/twist.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
 
 #include "ltr/ltr_api.hpp"
 #include "ltr/msg/vel_cmd.hpp"
@@ -39,6 +40,7 @@ public:
   void power_state_cb(const ltr::msg::PowerState::SharedPtr msg);
   void sport_mode_cb(const std_msgs::msg::UInt8::SharedPtr msg);
   void cmd_vel_cb(const geometry_msgs::msg::Twist::SharedPtr msg);
+  void cmd_vel_stamped_cb(const geometry_msgs::msg::TwistStamped::SharedPtr msg);
 
   void lazy_sub_timer_cb();
 
@@ -65,6 +67,7 @@ private:
   rclcpp::Subscription<ltr::msg::PowerState>::SharedPtr      bat_state_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr      sport_mode_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_stamped_sub_;
 
   // --- command / ack synchronization -------------------------------
   // Two different mutexes on purpose: the caller may hold *_call_mutex_
