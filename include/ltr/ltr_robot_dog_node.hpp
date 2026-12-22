@@ -83,9 +83,11 @@ private:
   void hardware_state_cb(const ltr::msg::HardwareState::SharedPtr msg);
   void publish_imu(const ltr::msg::RawImu & imu);
   void publish_imu_estimate(const ltr::msg::Orientation & est);
-  void publish_joint_state(const ltr::msg::HardwareState & state);
+  void update_joint_state_msg(const ltr::msg::HardwareState & state);
+  void publish_joint_state();
   void publish_battery(const ltr::msg::PowerBoard & power);
   void publish_static_imu_tf();
+
 
   // ---- parameters (declared in ctor, read in on_configure) ----
   std::string vel_topic_;
@@ -135,6 +137,10 @@ private:
   bool pub_imu_estimate = false;
   bool pub_joint_state = false;
   bool pub_battery = false;
+
+  bool joint_state_msg_has_valid_ = false;
+
+  sensor_msgs::msg::JointState joint_state_msg_; 
 
   // ---- new members ----
   rclcpp::Subscription<ltr::msg::HardwareState>::SharedPtr hardware_state_sub_;

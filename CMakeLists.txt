@@ -87,7 +87,12 @@ install(TARGETS ltr_node
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
 )
-install(DIRECTORY include/ DESTINATION include)
+
+install(DIRECTORY
+  meshes
+  urdf
+  DESTINATION share/${PROJECT_NAME}/
+)
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_dependencies(rclcpp rosidl_runtime_cpp rclcpp_lifecycle)

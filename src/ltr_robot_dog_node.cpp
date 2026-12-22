@@ -4,8 +4,12 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
+#include <limits>
 
 #include <lifecycle_msgs/msg/state.hpp>
 
@@ -17,12 +21,13 @@ namespace ltr
 namespace
 {
 constexpr double kCmdEps = 1e-4;
+constexpr double kPi = 3.14159265358979323846;
 
 const std::array<std::string, 16> kJointNames = {
-  "FR_hip_inside", "FR_hip_outside", "FR_knee", "FR_foot_wheel",
-  "FL_hip_inside", "FL_hip_outside", "FL_knee", "FL_foot_wheel",
-  "RR_hip_inside", "RR_hip_outside", "RR_knee", "RR_foot_wheel",
-  "RL_hip_inside", "RL_hip_outside", "RL_knee", "RL_foot_wheel",
+  "RF_HAA", "RF_HFE", "RF_KNEE", "RF_WHEEL",
+  "LF_HAA", "LF_HFE", "LF_KNEE", "LF_WHEEL",
+  "RH_HAA", "RH_HFE", "RH_KNEE", "RH_WHEEL",
+  "LH_HAA", "LH_HFE", "LH_KNEE", "LH_WHEEL",
 };
 
 constexpr uint8_t kDeviceType = 1;
@@ -56,6 +61,19 @@ bool sport_cmd_equal(const ltr::msg::SportModeCmd& a,
 {
   return a.device_id == b.device_id && a.mode == b.mode;
 }
+
+std::string format_joint_positions(
+  const std::array<ltr::msg::JointFeedback, 16> & joints)
+{
+  std::ostringstream oss;
+  oss << std::fixed << std::setprecision(3) << "[";
+  for (std::size_t i = 0; i < joints.size(); ++i) {
+    if (i > 0) oss << ", ";
+    oss << joints[i].position_rad;
+  }
+  oss << "]";
+  return oss.str();
+}
 }  // namespace
 
 // ---------- QoS ----------
@@ -85,7 +103,8 @@ LtrRobotDog::LtrRobotDog(const rclcpp::NodeOptions& opts)
   sport_topic_          = declare_parameter<std::string>("sport_mode_topic", "/ltr/sportmode_cmd");
   vel_ack_topic_        = declare_parameter<std::string>("vel_ack_topic",    "/ltr/vel_cmd_received");
   sport_ack_topic_      = declare_parameter<std::string>("sport_ack_topic",  "/ltr/sportmode_cmd_received");
-  hardware_state_topic_ = declare_parameter<std::string>("hardware_state_topic", "/robot_dog/hardware_state");
+  hardware_state_topic_ = declare_parameter<std::string>("hardware_state_topic", "/ltr/hardware_state");
+  
   imu_topic_            = declare_parameter<std::string>("imu_topic", "/robot_dog/imu");
   imu_estimate_topic_   = declare_parameter<std::string>("imu_estimate_topic", "/robot_dog/imu_estimate");
   joint_states_topic_   = declare_parameter<std::string>("joint_states_topic", "/robot_dog/joint_states");
@@ -120,6 +139,12 @@ LtrRobotDog::LtrRobotDog(const rclcpp::NodeOptions& opts)
 
   joint_names_ = kJointNames;
 
+  joint_state_msg_.name = std::vector<std::string>(joint_names_.begin(), joint_names_.end());
+  joint_state_msg_.position.assign(joint_names_.size(), 0.0);
+  joint_state_msg_.velocity.assign(joint_names_.size(), 0.0);
+  joint_state_msg_.effort.assign(joint_names_.size(), 0.0);
+  joint_state_msg_.header.frame_id = base_frame_id_;
+
   RCLCPP_INFO(get_logger(), "LtrRobotDog created (unconfigured)");
 }
 
@@ -146,7 +171,7 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_configure(const State & /*state*/)
   imu_pub_          = create_publisher<sensor_msgs::msg::Imu>(imu_topic_, rclcpp::SensorDataQoS());
   imu_estimate_pub_ = create_publisher<sensor_msgs::msg::Imu>(imu_estimate_topic_, rclcpp::SensorDataQoS());
   joint_state_pub_  = create_publisher<sensor_msgs::msg::JointState>(joint_states_topic_, rclcpp::QoS(50));
-  battery_pub_      = create_publisher<sensor_msgs::msg::BatteryState>(battery_state_topic_, rclcpp::SensorDataQoS());
+  battery_pub_      = create_publisher<sensor_msgs::msg::BatteryState>(battery_state_topic_, 1);
 
   rclcpp::SubscriptionOptions ack_sub_options;
   ack_sub_options.callback_group = ack_cbg_;
@@ -442,39 +467,39 @@ void LtrRobotDog::lazy_sub_timer_cb()
   const auto vel_subs   = vel_pub_->get_subscription_count();
   const auto sport_subs = sport_pub_->get_subscription_count();
 
-  if (vel_subs > 0 && !cmd_vel_sub_) 
-  {
-    cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
-      "cmd_vel_pure", 1,
-      std::bind(&LtrRobotDog::cmd_vel_cb, this, std::placeholders::_1));
-    RCLCPP_INFO(get_logger(),
-      "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
-      vel_subs, vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
-  } 
-  else if (vel_subs == 0 && cmd_vel_sub_) 
-  {
-    RCLCPP_INFO(get_logger(),
-      "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
-      vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
-    cmd_vel_sub_.reset();
-  }
+  // if (vel_subs > 0 && !cmd_vel_sub_)
+  // {
+  //   cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+  //     "cmd_vel_pure", 1,
+  //     std::bind(&LtrRobotDog::cmd_vel_cb, this, std::placeholders::_1));
+  //   RCLCPP_INFO(get_logger(),
+  //     "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
+  //     vel_subs, vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
+  // }
+  // else if (vel_subs == 0 && cmd_vel_sub_)
+  // {
+  //   RCLCPP_INFO(get_logger(),
+  //     "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
+  //     vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
+  //   cmd_vel_sub_.reset();
+  // }
 
-  if (vel_subs > 0 && !cmd_vel_stamped_sub_) 
-  {
-    cmd_vel_stamped_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-      "cmd_vel", 1,
-      std::bind(&LtrRobotDog::cmd_vel_stamped_cb, this, std::placeholders::_1));
-    RCLCPP_INFO(get_logger(),
-      "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
-      vel_subs, vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
-  } 
-  else if (vel_subs == 0 && cmd_vel_stamped_sub_) 
-  {
-    RCLCPP_INFO(get_logger(),
-      "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
-      vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
-    cmd_vel_stamped_sub_.reset();
-  }
+  // if (vel_subs > 0 && !cmd_vel_stamped_sub_)
+  // {
+  //   cmd_vel_stamped_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+  //     "cmd_vel", 1,
+  //     std::bind(&LtrRobotDog::cmd_vel_stamped_cb, this, std::placeholders::_1));
+  //   RCLCPP_INFO(get_logger(),
+  //     "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
+  //     vel_subs, vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
+  // }
+  // else if (vel_subs == 0 && cmd_vel_stamped_sub_)
+  // {
+  //   RCLCPP_INFO(get_logger(),
+  //     "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
+  //     vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
+  //   cmd_vel_stamped_sub_.reset();
+  // }
 
   if (sport_subs > 0 && !sport_mode_sub_) 
   {
@@ -508,31 +533,59 @@ void LtrRobotDog::lazy_pub_timer_cb()
 // ---------- new sensor-bridge callbacks ----------
 void LtrRobotDog::hardware_state_cb(const ltr::msg::HardwareState::SharedPtr msg)
 {
-  if (!is_active()) 
+  if (!is_active())
     return;
 
-  // because the hardware_state_cb is 500Hz, will this publishment of ros topic block the callback if my PC computation is low?
-  // Any suggestion to manage the publishment?
   const uint64_t count = msg_count_++;
 
-  if (pub_imu && (count % 5) == 0) 
-  {
-    publish_imu(msg->imu);
+  // ---- 1 Hz throttled summary logs ----
+  if (msg->imu.valid) {
+    // q = [w, x, y, z]  (same convention as publish_imu)
+    const double w = msg->imu.q[0], x = msg->imu.q[1];
+    const double y = msg->imu.q[2], z = msg->imu.q[3];
+
+    const double roll = std::atan2(
+      2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+    const double sinp = 2.0 * (w * y - z * x);
+    const double pitch = std::fabs(sinp) >= 1.0
+      ? std::copysign(kPi / 2.0, sinp)
+      : std::asin(sinp);
+    const double yaw = std::atan2(
+      2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+      "IMU rpy=[%.3f, %.3f, %.3f] rad", roll, pitch, yaw);
   }
-  if (pub_imu_estimate && (count % 5) == 0) 
-  {
+
+  if (msg->power_board.valid) {
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+      "Battery voltage=%.2f V current=%.2f A",
+      msg->power_board.input_voltage, msg->power_board.output_current);
+  }
+
+  if (pub_joint_state) {
+    RCLCPP_INFO_STREAM_THROTTLE(get_logger(), *get_clock(), 1000,
+      "Joints pos=" << format_joint_positions(msg->joints));
+  }
+
+  // ---- existing publish calls ----
+  if (pub_imu && (count % 5) == 0)
+    publish_imu(msg->imu);
+  if (pub_imu_estimate && (count % 5) == 0)
     publish_imu_estimate(msg->imu_estimate);
+
+  if (pub_joint_state) 
+  {
+    update_joint_state_msg(*msg);
   }
   if (pub_joint_state && (count % 10) == 0) 
   {
-    publish_joint_state(*msg);
+    publish_joint_state();
   }
-  if (pub_battery && (count % 50) == 0) 
-  {
-    publish_battery(msg->power_board);
-  }
-}
 
+  if (pub_battery && (count % 100) == 0)
+    publish_battery(msg->power_board);
+}
 void LtrRobotDog::publish_imu(const ltr::msg::RawImu & imu)
 {
   if (!imu.valid) 
@@ -591,26 +644,29 @@ void LtrRobotDog::publish_imu_estimate(const ltr::msg::Orientation & est)
   imu_estimate_pub_->publish(out);
 }
 
-void LtrRobotDog::publish_joint_state(const ltr::msg::HardwareState & state)
+void LtrRobotDog::update_joint_state_msg(const ltr::msg::HardwareState & state)
 {
-  sensor_msgs::msg::JointState out;
-  out.header.stamp = get_clock()->now();
-  out.header.frame_id = base_frame_id_;
-
-  out.name.resize(16);
-  out.position.resize(16);
-  out.velocity.resize(16);
-  out.effort.resize(16);
-
-  for (std::size_t i = 0; i < 16; ++i) 
+  bool any_valid = false;
+  for (std::size_t i = 0; i < state.joints.size(); ++i) 
   {
-    out.name[i] = joint_names_[i];
-    out.position[i] = state.joints[i].position_rad;
-    out.velocity[i] = state.joints[i].velocity_rad_s;
-    out.effort[i] = state.joints[i].torque_nm;
+    if (!state.joints[i].valid) 
+      continue;
+    joint_state_msg_.position[i] = state.joints[i].position_rad;
+    joint_state_msg_.velocity[i] = state.joints[i].velocity_rad_s;
+    joint_state_msg_.effort[i] = state.joints[i].torque_valid
+      ? state.joints[i].torque_nm
+      : std::numeric_limits<double>::quiet_NaN();
+    any_valid = true;
   }
+  joint_state_msg_.header.stamp = get_clock()->now();
+  joint_state_msg_has_valid_ = any_valid;
+}
 
-  joint_state_pub_->publish(out);
+void LtrRobotDog::publish_joint_state()
+{
+  if (!joint_state_msg_has_valid_) 
+    return;
+  joint_state_pub_->publish(joint_state_msg_);
 }
 
 void LtrRobotDog::publish_battery(const ltr::msg::PowerBoard & power)

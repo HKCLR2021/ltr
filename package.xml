@@ -18,8 +18,8 @@
   <depend>tf2_ros</depend>
   <depend>rosidl_runtime_cpp</depend>
 
-  <build_depend>rosidl_default_generators</build_depend>
-
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 
