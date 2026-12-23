@@ -1,5 +1,4 @@
 #include "ltr/ltr_robot_dog_node.hpp"
-#include "ltr/pub_utils.hpp"
 
 #include <array>
 #include <chrono>
@@ -22,6 +21,39 @@ namespace
 {
 constexpr double kCmdEps = 1e-4;
 constexpr double kPi = 3.14159265358979323846;
+
+constexpr uint8_t kCompletionFlag        = 1;
+constexpr uint8_t kFbDeviceStandupDone   = 1;
+constexpr uint8_t kFbDeviceSitdownDone   = 2;
+
+constexpr uint8_t kModePassive    = 0;
+constexpr uint8_t kModeDumping    = 1;
+constexpr uint8_t kModeSitdown    = 2;
+constexpr uint8_t kModeStandup    = 3;
+constexpr uint8_t kModeNormalWork = 4;
+constexpr uint8_t kModeStairWalk  = 5;
+constexpr uint8_t kModeCount      = 6;
+
+constexpr std::chrono::milliseconds kSitdownToDumpingDelay{3000};
+
+constexpr std::array<bool, kModeCount> kModeHasCompletionFeedback = {
+  /* PASSIVE     */ false,
+  /* DUMPING     */ false,
+  /* SITDOWN     */ true,
+  /* STANDUP     */ true,
+  /* NORMAL_WORK */ false,
+  /* STAIR_WALK  */ false,
+};
+
+inline std::optional<uint8_t> fb_device_to_mode(uint8_t device_id) noexcept
+{
+  switch (device_id) 
+  {
+    case kFbDeviceStandupDone: return kModeStandup;
+    case kFbDeviceSitdownDone: return kModeSitdown;
+    default:                   return std::nullopt;
+  }
+}
 
 const std::array<std::string, 16> kJointNames = {
   "RF_HAA", "RF_HFE", "RF_KNEE", "RF_WHEEL",
@@ -105,13 +137,16 @@ LtrRobotDog::LtrRobotDog(const rclcpp::NodeOptions& opts)
   sport_ack_topic_      = declare_parameter<std::string>("sport_ack_topic",  "/ltr/sportmode_cmd_received");
   hardware_state_topic_ = declare_parameter<std::string>("hardware_state_topic", "/ltr/hardware_state");
   
-  imu_topic_            = declare_parameter<std::string>("imu_topic", "/robot_dog/imu");
-  imu_estimate_topic_   = declare_parameter<std::string>("imu_estimate_topic", "/robot_dog/imu_estimate");
-  joint_states_topic_   = declare_parameter<std::string>("joint_states_topic", "/robot_dog/joint_states");
-  battery_state_topic_  = declare_parameter<std::string>( "battery_state_topic", "/bottom/battery_state");
+  imu_topic_              = declare_parameter<std::string>("imu_topic", "/robot_dog/imu");
+  imu_estimate_topic_     = declare_parameter<std::string>("imu_estimate_topic", "/robot_dog/imu_estimate");
+  joint_states_topic_     = declare_parameter<std::string>("joint_states_topic", "/robot_dog/joint_states");
+  battery_state_topic_    = declare_parameter<std::string>("battery_state_topic", "/robot_dog/battery_state");
+  sport_mode_state_topic_ = declare_parameter<std::string>("sport_mode_state_topic", "/robot_dog/sport_mode");
 
   vel_ack_timeout_ms_   = declare_parameter<int>("vel_ack_timeout_ms",   25);
   sport_ack_timeout_ms_ = declare_parameter<int>("sport_ack_timeout_ms", 25);
+
+  sport_mode_publish_hz_ = declare_parameter<int>("sport_mode_publish_hz", 5);
 
   imu_frame_id_  = declare_parameter<std::string>("imu_frame_id", "robot_dog_imu_link");
   base_frame_id_ = declare_parameter<std::string>("base_frame_id", "base_link");
@@ -122,6 +157,12 @@ LtrRobotDog::LtrRobotDog(const rclcpp::NodeOptions& opts)
   // TODO: fill in the real IMU mount geometry on the robot.
   const auto xyz = declare_parameter<std::vector<double>>("imu_tf_xyz", std::vector<double>{0.0, 0.0, 0.0});
   const auto rpy = declare_parameter<std::vector<double>>("imu_tf_rpy", std::vector<double>{0.0, 0.0, 0.0});
+
+  if (sport_mode_publish_hz_ <= 0) 
+  {
+    RCLCPP_WARN(get_logger(), "sport_mode_publish_hz <= 0; forcing to 5");
+    sport_mode_publish_hz_ = 5;
+  }
 
   if (xyz.size() != 3 || rpy.size() != 3) 
   {
@@ -144,7 +185,10 @@ LtrRobotDog::LtrRobotDog(const rclcpp::NodeOptions& opts)
   joint_state_msg_.velocity.assign(joint_names_.size(), 0.0);
   joint_state_msg_.effort.assign(joint_names_.size(), 0.0);
   joint_state_msg_.header.frame_id = base_frame_id_;
-
+  
+  pending_sport_mode_.store(-1);
+  sport_mode_delay_timer_.reset();
+  
   RCLCPP_INFO(get_logger(), "LtrRobotDog created (unconfigured)");
 }
 
@@ -168,11 +212,12 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_configure(const State & /*state*/)
   vel_pub_   = create_publisher<ltr::msg::VelCmd>       (vel_topic_,   cmdq);
   sport_pub_ = create_publisher<ltr::msg::SportModeCmd> (sport_topic_, cmdq);
 
-  imu_pub_          = create_publisher<sensor_msgs::msg::Imu>(imu_topic_, rclcpp::SensorDataQoS());
-  imu_estimate_pub_ = create_publisher<sensor_msgs::msg::Imu>(imu_estimate_topic_, rclcpp::SensorDataQoS());
-  joint_state_pub_  = create_publisher<sensor_msgs::msg::JointState>(joint_states_topic_, rclcpp::QoS(50));
-  battery_pub_      = create_publisher<sensor_msgs::msg::BatteryState>(battery_state_topic_, 1);
-
+  imu_pub_              = create_publisher<sensor_msgs::msg::Imu>(imu_topic_, rclcpp::SensorDataQoS());
+  imu_estimate_pub_     = create_publisher<sensor_msgs::msg::Imu>(imu_estimate_topic_, rclcpp::SensorDataQoS());
+  joint_state_pub_      = create_publisher<sensor_msgs::msg::JointState>(joint_states_topic_, rclcpp::QoS(50));
+  battery_pub_          = create_publisher<sensor_msgs::msg::BatteryState>(battery_state_topic_, 1);
+  sport_mode_state_pub_ = create_publisher<std_msgs::msg::Int8>(sport_mode_state_topic_, 1);
+  
   rclcpp::SubscriptionOptions ack_sub_options;
   ack_sub_options.callback_group = ack_cbg_;
 
@@ -186,6 +231,11 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_configure(const State & /*state*/)
     std::bind(&LtrRobotDog::sport_mode_ack_cb, this, std::placeholders::_1),
     ack_sub_options);
 
+  sport_completion_sub_ = create_subscription<ltr::msg::SportModeCmd>(
+    "/fsm_action_completion",
+    1,
+    std::bind(&LtrRobotDog::sport_completion_cb, this, std::placeholders::_1));
+
   hardware_state_sub_ = create_subscription<ltr::msg::HardwareState>(
     hardware_state_topic_, rclcpp::SensorDataQoS(),
     std::bind(&LtrRobotDog::hardware_state_cb, this, std::placeholders::_1));
@@ -193,14 +243,30 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_configure(const State & /*state*/)
   lazy_sub_timer_ = create_wall_timer(
     std::chrono::seconds(1),
     std::bind(&LtrRobotDog::lazy_sub_timer_cb, this));
-  lazy_sub_timer_->cancel();
 
   lazy_pub_timer_ = create_wall_timer(
     std::chrono::seconds(1),
     std::bind(&LtrRobotDog::lazy_pub_timer_cb, this));
-  lazy_pub_timer_->cancel();
+
+  pull_fsm_completion_timer_ = create_wall_timer(
+    std::chrono::milliseconds(100),
+    std::bind(&LtrRobotDog::pull_fsm_completion_cb, this));
+    
+  sport_mode_pub_timer_ = create_wall_timer(
+    std::chrono::milliseconds(1000 / sport_mode_publish_hz_),
+    std::bind(&LtrRobotDog::publish_sport_mode_cb, this));
+
+  if (lazy_sub_timer_)
+    lazy_sub_timer_->cancel();
+  if (lazy_pub_timer_)
+    lazy_pub_timer_->cancel();
+  if (pull_fsm_completion_timer_)
+    pull_fsm_completion_timer_->cancel();
+  if (sport_mode_pub_timer_)
+    sport_mode_pub_timer_->cancel();
 
   msg_count_ = 0;
+  current_sport_mode_ = static_cast<int8_t>(kModePassive);
 
   return CallbackReturn::SUCCESS;
 }
@@ -215,15 +281,19 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_activate(const State & /*state*/)
   imu_estimate_pub_->on_activate();
   joint_state_pub_->on_activate();
   battery_pub_->on_activate();
+  sport_mode_state_pub_->on_activate();
 
   if (lazy_sub_timer_) 
-  {
     lazy_sub_timer_->reset();
-  }
+  
   if (lazy_pub_timer_) 
-  {
     lazy_pub_timer_->reset();
-  }
+  
+  if (pull_fsm_completion_timer_) 
+    pull_fsm_completion_timer_->reset();
+  
+  if (sport_mode_pub_timer_) 
+    sport_mode_pub_timer_->reset();
 
   publish_static_imu_tf();
 
@@ -240,15 +310,21 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_deactivate(const State & /*state*/)
   imu_estimate_pub_->on_deactivate();
   joint_state_pub_->on_deactivate();
   battery_pub_->on_deactivate();
+  sport_mode_state_pub_->on_deactivate();
 
   if (lazy_sub_timer_) 
-  {
     lazy_sub_timer_->cancel();
-  }
+  
   if (lazy_pub_timer_) 
-  {
     lazy_pub_timer_->cancel();
-  }
+  
+  if (pull_fsm_completion_timer_) 
+    pull_fsm_completion_timer_->cancel();
+
+  if (sport_mode_pub_timer_)
+    sport_mode_pub_timer_->cancel();
+
+  cancel_pending_sport_mode_update(); 
 
   // Destroy command-side subscriptions created by the lazy timer so that
   // an inactive node does not accept external cmd_vel / sport_mode input.
@@ -269,6 +345,7 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_cleanup(const State & /*state*/)
   imu_estimate_pub_.reset();
   joint_state_pub_.reset();
   battery_pub_.reset();
+  sport_mode_state_pub_.reset();
 
   vel_ack_sub_.reset();
   sport_ack_sub_.reset();
@@ -279,6 +356,9 @@ LtrRobotDog::CallbackReturn LtrRobotDog::on_cleanup(const State & /*state*/)
 
   lazy_sub_timer_.reset();
   lazy_pub_timer_.reset();
+  pull_fsm_completion_timer_.reset();
+  sport_mode_pub_timer_.reset();
+  cancel_pending_sport_mode_update();
 
   return CallbackReturn::SUCCESS;
 }
@@ -314,10 +394,51 @@ void LtrRobotDog::sport_mode_cmd(uint8_t device_id, uint8_t mode)
     RCLCPP_WARN_ONCE(get_logger(), "sport_mode_cmd called while inactive; ignoring");
     return;
   }
+
+  if (mode >= kModeCount) 
+  {
+    RCLCPP_WARN(get_logger(),
+      "sport_mode_cmd: mode=%u out of range (0..%u); rejecting",
+      static_cast<unsigned>(mode),
+      static_cast<unsigned>(kModeCount - 1));
+    return;
+  }
+
   ltr::msg::SportModeCmd msg;
   msg.device_id = device_id;
   msg.mode      = mode;
   sport_pub_->publish(msg);
+
+  if (!kModeHasCompletionFeedback[mode]) 
+  {
+    const int8_t new_mode = static_cast<int8_t>(mode);
+    const int8_t old_mode = current_sport_mode_.load();
+
+    if (old_mode == static_cast<int8_t>(kModeSitdown) && mode == kModeDumping) 
+    {
+      RCLCPP_INFO(get_logger(),
+        "sport_mode (no-ack): SITDOWN -> DUMPING; scheduling %ld ms delay",
+        static_cast<long>(kSitdownToDumpingDelay.count()));
+      schedule_delayed_sport_mode(new_mode, kSitdownToDumpingDelay);
+    } 
+    else 
+    {
+      cancel_pending_sport_mode_update();
+      const int8_t old = current_sport_mode_.exchange(new_mode);
+      if (old != new_mode) 
+      {
+        RCLCPP_INFO(get_logger(),
+          "sport_mode (no-ack): mode=%u has no completion feedback; "
+          "optimistically set sport_mode %d -> %d",
+          static_cast<unsigned>(mode),
+          static_cast<int>(old),
+          static_cast<int>(new_mode));
+      }
+    }
+  } else {
+    // completion 模式:新命令取代任何待处理的延迟更新
+    cancel_pending_sport_mode_update();
+  }
 }
 
 bool LtrRobotDog::vel_cmd_with_ack(double vx, double vy, double vz,
@@ -340,10 +461,14 @@ bool LtrRobotDog::vel_cmd_with_ack(double vx, double vy, double vz,
   const auto t_start = std::chrono::steady_clock::now();
   vel_pub_->publish(msg);
 
-  std::unique_lock<std::mutex> lk(ack_mutex_);
-  const bool ok = ack_cv_.wait_for(
-    lk, std::chrono::milliseconds(vel_ack_timeout_ms_),
-    [this] { return vel_ack_received_; });
+  bool ok = false;
+  {
+    std::unique_lock<std::mutex> lk(ack_mutex_);
+    ok = ack_cv_.wait_for(
+      lk, std::chrono::milliseconds(vel_ack_timeout_ms_),
+      [this] { return vel_ack_received_; });
+    pending_vel_cmd_.reset();
+  }
 
   const auto ms = std::chrono::duration<double, std::milli>(
     std::chrono::steady_clock::now() - t_start).count();
@@ -361,7 +486,6 @@ bool LtrRobotDog::vel_cmd_with_ack(double vx, double vy, double vz,
       vx, vy, vz, wx, wy, wz, ms, vel_ack_timeout_ms_);
   }
 
-  pending_vel_cmd_.reset();
   return ok;
 }
 
@@ -370,6 +494,14 @@ bool LtrRobotDog::sport_mode_cmd_with_ack(uint8_t device_id, uint8_t mode)
   if (!is_active()) 
   {
     RCLCPP_WARN(get_logger(), "sport_mode_cmd_with_ack called while inactive; returning false");
+    return false;
+  }
+
+  if (mode >= kModeCount) 
+  {
+    RCLCPP_WARN(get_logger(),
+      "sport_mode_cmd_with_ack: mode=%u out of range (0..%u); rejecting",
+      static_cast<unsigned>(mode), static_cast<unsigned>(kModeCount - 1));
     return false;
   }
 
@@ -387,10 +519,14 @@ bool LtrRobotDog::sport_mode_cmd_with_ack(uint8_t device_id, uint8_t mode)
   const auto t_start = std::chrono::steady_clock::now();
   sport_pub_->publish(msg);
 
-  std::unique_lock<std::mutex> lk(ack_mutex_);
-  const bool ok = ack_cv_.wait_for(
-    lk, std::chrono::milliseconds(sport_ack_timeout_ms_),
-    [this] { return sport_ack_received_; });
+  bool ok = false;
+  {
+    std::unique_lock<std::mutex> lk(ack_mutex_);
+    ok = ack_cv_.wait_for(
+      lk, std::chrono::milliseconds(sport_ack_timeout_ms_),
+      [this] { return sport_ack_received_; });
+    pending_sport_cmd_.reset();
+  }
 
   const auto ms = std::chrono::duration<double, std::milli>(
     std::chrono::steady_clock::now() - t_start).count();
@@ -400,17 +536,67 @@ bool LtrRobotDog::sport_mode_cmd_with_ack(uint8_t device_id, uint8_t mode)
     RCLCPP_INFO(get_logger(),
       "sport_mode_cmd_with_ack(device_id=%u, mode=%u): ack in %.2f ms",
       static_cast<unsigned>(device_id), static_cast<unsigned>(mode), ms);
-  } 
+
+    if (!kModeHasCompletionFeedback[mode]) 
+    {
+      const int8_t new_mode = static_cast<int8_t>(mode);
+      const int8_t old_mode = current_sport_mode_.load();
+
+      if (old_mode == static_cast<int8_t>(kModeSitdown) && mode == kModeDumping) 
+      {
+        RCLCPP_INFO(get_logger(),
+          "sport_mode: SITDOWN -> DUMPING; scheduling %ld ms delay",
+          static_cast<long>(kSitdownToDumpingDelay.count()));
+        schedule_delayed_sport_mode(new_mode, kSitdownToDumpingDelay);
+      } 
+      else 
+      {
+        cancel_pending_sport_mode_update();
+        const int8_t old = current_sport_mode_.exchange(new_mode);
+        if (old != new_mode) 
+        {
+          RCLCPP_INFO(get_logger(),
+            "sport_mode: mode=%u has no completion feedback; "
+            "set sport_mode %d -> %d directly",
+            static_cast<unsigned>(mode),
+            static_cast<int>(old),
+            static_cast<int>(new_mode));
+        }
+        else 
+        {
+          RCLCPP_DEBUG(get_logger(),
+            "sport_mode: mode=%u already current; no-op",
+            static_cast<unsigned>(mode));
+        }
+      }
+    } 
+    else 
+    {
+      cancel_pending_sport_mode_update();
+      RCLCPP_DEBUG(get_logger(),
+        "sport_mode: mode=%u awaits completion feedback; "
+        "current_sport_mode_ unchanged (%d)",
+        static_cast<unsigned>(mode),
+        static_cast<int>(current_sport_mode_.load()));
+    }
+  }
   else 
   {
     RCLCPP_WARN(get_logger(),
-      "sport_mode_cmd_with_ack(device_id=%u, mode=%u): TIMEOUT after %.2f ms (limit %d ms)",
+      "sport_mode_cmd_with_ack(device_id=%u, mode=%u): "
+      "TIMEOUT after %.2f ms (limit %d ms) — "
+      "command may or may not have been executed by FSM; "
+      "current_sport_mode_ NOT updated",
       static_cast<unsigned>(device_id), static_cast<unsigned>(mode), ms,
       sport_ack_timeout_ms_);
   }
 
-  pending_sport_cmd_.reset();
   return ok;
+}
+
+void LtrRobotDog::sport_completion_cb(const ltr::msg::SportModeCmd::SharedPtr msg)
+{
+  fsm_.push(msg->device_id, msg->mode);
 }
 
 // ---------- old callbacks ----------
@@ -530,6 +716,159 @@ void LtrRobotDog::lazy_pub_timer_cb()
   pub_battery      = battery_pub_      && battery_pub_->get_subscription_count()      > 0;
 }
 
+void LtrRobotDog::pull_fsm_completion_cb()
+{
+  if (!is_active())
+    return;
+
+  while (auto opt = fsm_.pop()) 
+  {
+    const uint8_t device_id = std::get<0>(*opt);
+    const uint8_t mode      = std::get<1>(*opt);
+
+    if (mode != kCompletionFlag) 
+    {
+      RCLCPP_DEBUG(get_logger(),
+        "fsm_action_completion ignored (not completion): "
+        "device_id=%u mode=%u",
+        static_cast<unsigned>(device_id), static_cast<unsigned>(mode));
+      continue;
+    }
+
+    const auto new_mode_opt = fb_device_to_mode(device_id);
+    if (!new_mode_opt) 
+    {
+      RCLCPP_DEBUG(get_logger(),
+        "fsm_action_completion for unsupported device_id=%u; ignoring",
+        static_cast<unsigned>(device_id));
+      continue;
+    }
+    const int8_t new_mode = static_cast<int8_t>(*new_mode_opt);
+    cancel_pending_sport_mode_update();
+    const int8_t old_mode = current_sport_mode_.exchange(new_mode);
+    if (old_mode == new_mode) 
+    {
+      RCLCPP_DEBUG(get_logger(),
+        "fsm_action_completion: device_id=%u -> mode=%d (unchanged)",
+        static_cast<unsigned>(device_id), static_cast<int>(new_mode));
+      continue;
+    }
+
+    RCLCPP_INFO(get_logger(),
+      "fsm_action_completion: device_id=%u mode=%u -> sport_mode %d -> %d",
+      static_cast<unsigned>(device_id),
+      static_cast<unsigned>(mode),
+      static_cast<int>(old_mode),
+      static_cast<int>(new_mode));
+  }
+}
+
+void LtrRobotDog::publish_sport_mode_cb()
+{
+  if (!is_active())
+    return;
+
+  if (!sport_mode_state_pub_)
+    return;
+
+  if (sport_mode_state_pub_->get_subscription_count() == 0)
+    return;
+
+  std_msgs::msg::Int8 msg;
+  msg.data = current_sport_mode_.load();
+  sport_mode_state_pub_->publish(msg);
+}
+
+void LtrRobotDog::schedule_delayed_sport_mode(int8_t mode, std::chrono::milliseconds delay)
+{
+  std::lock_guard<std::mutex> lk(sport_mode_delay_mutex_);
+
+  if (pending_sport_mode_.load() == mode) 
+  {
+    RCLCPP_DEBUG(get_logger(),
+      "schedule_delayed_sport_mode: mode=%d already pending; keeping timer",
+      static_cast<int>(mode));
+    return;
+  }
+
+  if (sport_mode_delay_timer_) 
+  {
+    sport_mode_delay_timer_->cancel();
+    sport_mode_delay_timer_.reset();
+  }
+
+  pending_sport_mode_.store(mode);
+
+  RCLCPP_INFO(get_logger(),
+    "schedule_delayed_sport_mode: mode=%d will be applied in %ld ms",
+    static_cast<int>(mode), static_cast<long>(delay.count()));
+
+  sport_mode_delay_timer_ = create_wall_timer(
+    delay,
+    std::bind(&LtrRobotDog::apply_pending_sport_mode_cb, this));
+}
+
+void LtrRobotDog::apply_pending_sport_mode_cb()
+{
+  std::shared_ptr<rclcpp::TimerBase> my_timer;
+  int8_t mode = -1;
+  {
+    std::lock_guard<std::mutex> lk(sport_mode_delay_mutex_);
+    my_timer = sport_mode_delay_timer_;
+    mode = pending_sport_mode_.exchange(-1);
+  }
+
+  if (mode < 0) 
+  {
+    {
+      std::lock_guard<std::mutex> lk(sport_mode_delay_mutex_);
+      if (my_timer && sport_mode_delay_timer_ == my_timer) 
+      {
+        my_timer->cancel();
+        sport_mode_delay_timer_.reset();
+      }
+    }
+    RCLCPP_DEBUG(get_logger(),
+      "apply_pending_sport_mode_cb: pending was cancelled; nothing to do");
+    return;
+  }
+
+  const int8_t old_mode = current_sport_mode_.exchange(mode);
+  if (old_mode != mode) 
+  {
+    RCLCPP_INFO(get_logger(),
+      "sport_mode: delayed update applied: %d -> %d",
+      static_cast<int>(old_mode), static_cast<int>(mode));
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(sport_mode_delay_mutex_);
+    if (my_timer && sport_mode_delay_timer_ == my_timer) 
+    {
+      my_timer->cancel();
+      sport_mode_delay_timer_.reset();
+    }
+  }
+}
+
+void LtrRobotDog::cancel_pending_sport_mode_update()
+{
+  std::lock_guard<std::mutex> lk(sport_mode_delay_mutex_);
+
+  const int8_t existing = pending_sport_mode_.exchange(-1);
+  if (existing >= 0) 
+  {
+    RCLCPP_DEBUG(get_logger(),
+      "cancel_pending_sport_mode_update: cancelled pending mode=%d",
+      static_cast<int>(existing));
+  }
+  if (sport_mode_delay_timer_) 
+  {
+    sport_mode_delay_timer_->cancel();
+    sport_mode_delay_timer_.reset();
+  }
+}
+
 // ---------- new sensor-bridge callbacks ----------
 void LtrRobotDog::hardware_state_cb(const ltr::msg::HardwareState::SharedPtr msg)
 {
@@ -539,34 +878,34 @@ void LtrRobotDog::hardware_state_cb(const ltr::msg::HardwareState::SharedPtr msg
   const uint64_t count = msg_count_++;
 
   // ---- 1 Hz throttled summary logs ----
-  // if (msg->imu.valid) {
-  //   // q = [w, x, y, z]  (same convention as publish_imu)
-  //   const double w = msg->imu.q[0], x = msg->imu.q[1];
-  //   const double y = msg->imu.q[2], z = msg->imu.q[3];
+  if (msg->imu.valid) {
+    // q = [w, x, y, z]  (same convention as publish_imu)
+    const double w = msg->imu.q[0], x = msg->imu.q[1];
+    const double y = msg->imu.q[2], z = msg->imu.q[3];
 
-  //   const double roll = std::atan2(
-  //     2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
-  //   const double sinp = 2.0 * (w * y - z * x);
-  //   const double pitch = std::fabs(sinp) >= 1.0
-  //     ? std::copysign(kPi / 2.0, sinp)
-  //     : std::asin(sinp);
-  //   const double yaw = std::atan2(
-  //     2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+    const double roll = std::atan2(
+      2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+    const double sinp = 2.0 * (w * y - z * x);
+    const double pitch = std::fabs(sinp) >= 1.0
+      ? std::copysign(kPi / 2.0, sinp)
+      : std::asin(sinp);
+    const double yaw = std::atan2(
+      2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
 
-  //   RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-  //     "IMU rpy=[%.3f, %.3f, %.3f] rad", roll, pitch, yaw);
-  // }
+    RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 1000,
+      "IMU rpy=[%.3f, %.3f, %.3f] rad", roll, pitch, yaw);
+  }
 
-  // if (msg->power_board.valid) {
-  //   RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-  //     "Battery voltage=%.2f V current=%.2f A",
-  //     msg->power_board.input_voltage, msg->power_board.output_current);
-  // }
+  if (msg->power_board.valid) {
+    RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 1000,
+      "Battery voltage=%.2f V current=%.2f A",
+      msg->power_board.input_voltage, msg->power_board.output_current);
+  }
 
-  // if (pub_joint_state) {
-  //   RCLCPP_INFO_STREAM_THROTTLE(get_logger(), *get_clock(), 1000,
-  //     "Joints pos=" << format_joint_positions(msg->joints));
-  // }
+  if (pub_joint_state) {
+    RCLCPP_DEBUG_STREAM_THROTTLE(get_logger(), *get_clock(), 1000,
+      "Joints pos=" << format_joint_positions(msg->joints));
+  }
 
   // ---- existing publish calls ----
   if (pub_imu && (count % 5) == 0)
