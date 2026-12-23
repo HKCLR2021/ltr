@@ -1,3 +1,5 @@
+# WARNING: Do not rename fields or reorder them.
+
 float32 lin_vx
 float32 lin_vy
 float32 lin_vz

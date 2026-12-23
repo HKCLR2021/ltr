@@ -467,39 +467,39 @@ void LtrRobotDog::lazy_sub_timer_cb()
   const auto vel_subs   = vel_pub_->get_subscription_count();
   const auto sport_subs = sport_pub_->get_subscription_count();
 
-  // if (vel_subs > 0 && !cmd_vel_sub_)
-  // {
-  //   cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
-  //     "cmd_vel_pure", 1,
-  //     std::bind(&LtrRobotDog::cmd_vel_cb, this, std::placeholders::_1));
-  //   RCLCPP_INFO(get_logger(),
-  //     "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
-  //     vel_subs, vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
-  // }
-  // else if (vel_subs == 0 && cmd_vel_sub_)
-  // {
-  //   RCLCPP_INFO(get_logger(),
-  //     "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
-  //     vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
-  //   cmd_vel_sub_.reset();
-  // }
+  if (vel_subs > 0 && !cmd_vel_sub_)
+  {
+    cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+      "cmd_vel_pure", 1,
+      std::bind(&LtrRobotDog::cmd_vel_cb, this, std::placeholders::_1));
+    RCLCPP_INFO(get_logger(),
+      "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
+      vel_subs, vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
+  }
+  else if (vel_subs == 0 && cmd_vel_sub_)
+  {
+    RCLCPP_INFO(get_logger(),
+      "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
+      vel_topic_.c_str(), cmd_vel_sub_->get_topic_name());
+    cmd_vel_sub_.reset();
+  }
 
-  // if (vel_subs > 0 && !cmd_vel_stamped_sub_)
-  // {
-  //   cmd_vel_stamped_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-  //     "cmd_vel", 1,
-  //     std::bind(&LtrRobotDog::cmd_vel_stamped_cb, this, std::placeholders::_1));
-  //   RCLCPP_INFO(get_logger(),
-  //     "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
-  //     vel_subs, vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
-  // }
-  // else if (vel_subs == 0 && cmd_vel_stamped_sub_)
-  // {
-  //   RCLCPP_INFO(get_logger(),
-  //     "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
-  //     vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
-  //   cmd_vel_stamped_sub_.reset();
-  // }
+  if (vel_subs > 0 && !cmd_vel_stamped_sub_)
+  {
+    cmd_vel_stamped_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+      "cmd_vel", 1,
+      std::bind(&LtrRobotDog::cmd_vel_stamped_cb, this, std::placeholders::_1));
+    RCLCPP_INFO(get_logger(),
+      "cmd_vel_ltr subscription CREATED (%zu downstream on %s) [%s]",
+      vel_subs, vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
+  }
+  else if (vel_subs == 0 && cmd_vel_stamped_sub_)
+  {
+    RCLCPP_INFO(get_logger(),
+      "cmd_vel_ltr subscription DESTROYED (no downstream on %s) [%s]",
+      vel_topic_.c_str(), cmd_vel_stamped_sub_->get_topic_name());
+    cmd_vel_stamped_sub_.reset();
+  }
 
   if (sport_subs > 0 && !sport_mode_sub_) 
   {
@@ -539,34 +539,34 @@ void LtrRobotDog::hardware_state_cb(const ltr::msg::HardwareState::SharedPtr msg
   const uint64_t count = msg_count_++;
 
   // ---- 1 Hz throttled summary logs ----
-  if (msg->imu.valid) {
-    // q = [w, x, y, z]  (same convention as publish_imu)
-    const double w = msg->imu.q[0], x = msg->imu.q[1];
-    const double y = msg->imu.q[2], z = msg->imu.q[3];
+  // if (msg->imu.valid) {
+  //   // q = [w, x, y, z]  (same convention as publish_imu)
+  //   const double w = msg->imu.q[0], x = msg->imu.q[1];
+  //   const double y = msg->imu.q[2], z = msg->imu.q[3];
 
-    const double roll = std::atan2(
-      2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
-    const double sinp = 2.0 * (w * y - z * x);
-    const double pitch = std::fabs(sinp) >= 1.0
-      ? std::copysign(kPi / 2.0, sinp)
-      : std::asin(sinp);
-    const double yaw = std::atan2(
-      2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+  //   const double roll = std::atan2(
+  //     2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+  //   const double sinp = 2.0 * (w * y - z * x);
+  //   const double pitch = std::fabs(sinp) >= 1.0
+  //     ? std::copysign(kPi / 2.0, sinp)
+  //     : std::asin(sinp);
+  //   const double yaw = std::atan2(
+  //     2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
 
-    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-      "IMU rpy=[%.3f, %.3f, %.3f] rad", roll, pitch, yaw);
-  }
+  //   RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+  //     "IMU rpy=[%.3f, %.3f, %.3f] rad", roll, pitch, yaw);
+  // }
 
-  if (msg->power_board.valid) {
-    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-      "Battery voltage=%.2f V current=%.2f A",
-      msg->power_board.input_voltage, msg->power_board.output_current);
-  }
+  // if (msg->power_board.valid) {
+  //   RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+  //     "Battery voltage=%.2f V current=%.2f A",
+  //     msg->power_board.input_voltage, msg->power_board.output_current);
+  // }
 
-  if (pub_joint_state) {
-    RCLCPP_INFO_STREAM_THROTTLE(get_logger(), *get_clock(), 1000,
-      "Joints pos=" << format_joint_positions(msg->joints));
-  }
+  // if (pub_joint_state) {
+  //   RCLCPP_INFO_STREAM_THROTTLE(get_logger(), *get_clock(), 1000,
+  //     "Joints pos=" << format_joint_positions(msg->joints));
+  // }
 
   // ---- existing publish calls ----
   if (pub_imu && (count % 5) == 0)
